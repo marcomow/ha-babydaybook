@@ -598,6 +598,50 @@ class BabyDaybookClient:
             },
         )
 
+    async def actions_between(
+        self,
+        baby_uid: str,
+        start_millis: int,
+        end_millis: int | None = None,
+        *,
+        page_size: int = 500,
+        max_records: int = 20000,
+    ) -> list[dict[str, Any]]:
+        """Return every record that started in a time range, oldest first.
+
+        Pages through the cloud with a single-field filter on ``startMillis``,
+        the same field the app's own lists are ordered by, so no extra index
+        is needed. Records sharing the exact millisecond of a page boundary
+        can be skipped, which does not happen with hand-logged entries.
+        """
+        records: list[dict[str, Any]] = []
+        floor, op = start_millis, "GREATER_THAN_OR_EQUAL"
+        while len(records) < max_records:
+            page = await self._query_actions(
+                baby_uid,
+                {
+                    "where": {
+                        "fieldFilter": {
+                            "field": {"fieldPath": "startMillis"},
+                            "op": op,
+                            "value": {"integerValue": str(floor)},
+                        }
+                    },
+                    "orderBy": [
+                        {"field": {"fieldPath": "startMillis"}, "direction": "ASCENDING"}
+                    ],
+                    "limit": page_size,
+                },
+            )
+            for record in page:
+                if end_millis is not None and record.get("startMillis", 0) >= end_millis:
+                    return records
+                records.append(record)
+            if len(page) < page_size:
+                break
+            floor, op = page[-1].get("startMillis", floor), "GREATER_THAN"
+        return records
+
     # ----- writes ------------------------------------------------------------
 
     def _action_path(self, baby_uid: str, uid: str) -> str:

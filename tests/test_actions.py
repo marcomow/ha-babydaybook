@@ -225,3 +225,75 @@ async def test_last_woke_up_sensor(hass: HomeAssistant, cloud: FakeCloud) -> Non
     await _service(hass, "fell_asleep")  # asleep again: the last wake-up stays
     assert dt_util.parse_datetime(hass.states.get(entity).state) == woke
     assert hass.states.get(entity).attributes["asleep_now"] is True
+
+
+async def _history(hass: HomeAssistant, **data: object) -> dict:
+    return await hass.services.async_call(
+        DOMAIN, "get_history", data, blocking=True, return_response=True
+    )
+
+
+async def test_history_returns_entries_oldest_first(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    await _setup(hass)
+    await _service(hass, "fell_asleep", minutes_ago=300)
+    await _service(hass, "woke_up", minutes_ago=240)
+    await _service(hass, "log_diaper", kind="dirty", minutes_ago=200)
+    await _service(hass, "log_bottle", amount=120, minutes_ago=100)
+    await _service(hass, "fell_asleep", minutes_ago=30)
+
+    result = await _history(hass, days=1)
+    assert result["baby"] == "Robin"
+    assert result["count"] == 4
+    assert [e["activity"] for e in result["entries"]] == [
+        "sleep",
+        "diaper",
+        "bottle",
+        "sleep",
+    ]
+    nap, diaper, bottle, running = result["entries"]
+    assert nap["duration_min"] == pytest.approx(60, abs=0.2)
+    assert nap["end"] is not None and nap["in_progress"] is False
+    assert diaper["kind"] == "dirty"
+    assert bottle["amount_ml"] == 120
+    assert running["in_progress"] is True and running["end"] is None
+
+
+async def test_history_filters_by_activity_period_and_deleted(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    await _setup(hass)
+    await _service(hass, "fell_asleep", minutes_ago=300)
+    await _service(hass, "woke_up", minutes_ago=240)
+    await _service(hass, "log_diaper", kind="wet", minutes_ago=200)
+    await _service(hass, "log_diaper", kind="wet", minutes_ago=20)
+    await _service(hass, "delete_last", activity="diaper")
+
+    sleeps = await _history(hass, activity="sleep", days=1)
+    assert [e["activity"] for e in sleeps["entries"]] == ["sleep"]
+
+    diapers = await _history(hass, activity="diaper", days=1)
+    assert diapers["count"] == 1
+
+    recent = await _history(hass, start=dt_util.now() - timedelta(minutes=120))
+    assert recent["count"] == 0
+
+    with pytest.raises(ServiceValidationError):
+        await _history(
+            hass, start=dt_util.now(), end=dt_util.now() - timedelta(hours=1)
+        )
+
+
+async def test_history_pages_through_long_periods(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    entry = await _setup(hass)
+    for minutes in range(10, 130, 10):
+        await _service(hass, "log_diaper", kind="wet", minutes_ago=minutes)
+    records = await entry.runtime_data.client.actions_between(
+        "baby1", _now() - 200 * MINUTE, page_size=5
+    )
+    assert len(records) == 12
+    starts = [r["startMillis"] for r in records]
+    assert starts == sorted(starts)

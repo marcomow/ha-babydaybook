@@ -253,6 +253,32 @@
           "description": "The text of the note."
         }
       }
+    },
+    "get_history": {
+      "name": "Get history",
+      "description": "Returns the logged entries of a period as response data, read straight from Baby Daybook, so it goes back as far as the app does.",
+      "fields": {
+        "baby": {
+          "name": "Baby",
+          "description": "Name of the baby. Optional when the account has only one."
+        },
+        "activity": {
+          "name": "Activity",
+          "description": "Only this kind of entry. Leave empty for all of them."
+        },
+        "days": {
+          "name": "Days",
+          "description": "How many days back from the end. 30 when left empty and no start is given."
+        },
+        "start": {
+          "name": "Start",
+          "description": "Start of the period. Use this instead of days for an exact range."
+        },
+        "end": {
+          "name": "End",
+          "description": "End of the period. Now when left empty."
+        }
+      }
     }
   },
   "selector": {

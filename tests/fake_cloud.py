@@ -158,9 +158,20 @@ class FakeCloud:
             if self.reject_delta_queries:
                 return 400, [{"error": {"message": "The query requires an index."}}]
             condition = query["where"]["fieldFilter"]
-            assert condition["op"] == "GREATER_THAN"
-            floor = condition["value"]["timestampValue"]
-            paths = [path for path in paths if key(path) and key(path) > floor]
+            if "integerValue" in condition["value"]:
+                floor = int(condition["value"]["integerValue"])
+                inclusive = condition["op"] == "GREATER_THAN_OR_EQUAL"
+                assert inclusive or condition["op"] == "GREATER_THAN"
+                paths = [
+                    path
+                    for path in paths
+                    if field in self.documents[path]
+                    and (key(path) > floor or (inclusive and key(path) == floor))
+                ]
+            else:
+                assert condition["op"] == "GREATER_THAN"
+                floor = condition["value"]["timestampValue"]
+                paths = [path for path in paths if key(path) and key(path) > floor]
         else:
             paths = [path for path in paths if field in self.documents[path]]
         paths.sort(key=key, reverse=order["direction"] == "DESCENDING")

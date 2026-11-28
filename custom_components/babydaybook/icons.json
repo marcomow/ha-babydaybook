@@ -76,6 +76,9 @@
     },
     "add_note": {
       "service": "mdi:note-edit-outline"
+    },
+    "get_history": {
+      "service": "mdi:history"
     }
   }
 }
