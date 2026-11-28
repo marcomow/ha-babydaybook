@@ -13,7 +13,13 @@ from datetime import datetime, time, timedelta
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import intent
@@ -26,6 +32,7 @@ from .api import (
     TYPE_BREASTFEEDING,
     TYPE_DIAPER,
     TYPE_SLEEP,
+    is_deleted,
 )
 from .const import (
     DOMAIN,
@@ -47,6 +54,13 @@ ATTR_AMOUNT = "amount"
 ATTR_NOTE = "note"
 ATTR_MINUTES_AGO = "minutes_ago"
 ATTR_TIME = "time"
+ATTR_DAYS = "days"
+ATTR_START = "start"
+ATTR_END = "end"
+
+SERVICE_GET_HISTORY = "get_history"
+DEFAULT_HISTORY_DAYS = 30
+MAX_HISTORY_DAYS = 1100
 
 # kind -> (pee, poo)
 DIAPER_KINDS: dict[str, tuple[bool, bool]] = {
@@ -286,6 +300,86 @@ async def _run(hass: HomeAssistant, name: str, data: dict[str, Any]) -> tuple[st
     return await handler(coordinator, baby_uid, data, when), baby_name, when
 
 
+# ----- history ------------------------------------------------------------
+
+_ACTIVITY_NAMES = {value: key for key, value in ACTIVITIES.items()}
+
+
+def _iso(millis: int) -> str:
+    return dt_util.as_local(dt_util.utc_from_timestamp(millis / 1000)).isoformat(
+        timespec="seconds"
+    )
+
+
+def _minutes(millis: float) -> float:
+    return round(millis / 60_000, 1)
+
+
+def history_entry(record: dict[str, Any]) -> dict[str, Any]:
+    """Reduce a raw cloud record to the fields that matter for statistics."""
+    action_type = str(record.get("type") or "")
+    start = int(record.get("startMillis") or 0)
+    end = int(record.get("endMillis") or 0)
+    entry: dict[str, Any] = {
+        "activity": _ACTIVITY_NAMES.get(action_type, action_type),
+        "start": _iso(start),
+    }
+    if action_type in (TYPE_SLEEP, TYPE_BREASTFEEDING):
+        running = bool(record.get("inProgress"))
+        entry["end"] = _iso(end) if end and not running else None
+        entry["in_progress"] = running
+        # ``duration`` leaves out the time a timer was paused, so it can be
+        # shorter than end minus start.
+        duration = record.get("duration") or (end - start if end > start else 0)
+        entry["duration_min"] = _minutes(duration)
+    if action_type == TYPE_BREASTFEEDING:
+        entry["left_min"] = _minutes(record.get("leftDuration") or 0)
+        entry["right_min"] = _minutes(record.get("rightDuration") or 0)
+    elif action_type == TYPE_DIAPER:
+        pee, poo = bool(record.get("pee")), bool(record.get("poo"))
+        entry["kind"] = next(
+            (kind for kind, flags in DIAPER_KINDS.items() if flags == (pee, poo)), None
+        )
+    elif action_type == TYPE_BOTTLE:
+        entry["amount_ml"] = record.get("volume") or 0
+    if record.get("notes"):
+        entry["note"] = record["notes"]
+    return entry
+
+
+def _moment(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt_util.get_default_time_zone())
+    return dt_util.as_utc(value)
+
+
+async def _get_history(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
+    coordinator, baby_uid, baby_name = resolve_baby(hass, data.get(ATTR_BABY))
+    end = _moment(data[ATTR_END]) if ATTR_END in data else dt_util.utcnow()
+    if ATTR_START in data:
+        start = _moment(data[ATTR_START])
+    else:
+        start = end - timedelta(days=data.get(ATTR_DAYS, DEFAULT_HISTORY_DAYS))
+    if start >= end:
+        raise ServiceValidationError("start must be before end")
+    wanted = ACTIVITIES.get(data.get(ATTR_ACTIVITY, ""))
+    records = await coordinator.client.actions_between(
+        baby_uid, int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+    )
+    entries = [
+        history_entry(record)
+        for record in records
+        if not is_deleted(record) and (wanted is None or record.get("type") == wanted)
+    ]
+    return {
+        "baby": baby_name,
+        "from": dt_util.as_local(start).isoformat(timespec="seconds"),
+        "to": dt_util.as_local(end).isoformat(timespec="seconds"),
+        "count": len(entries),
+        "entries": entries,
+    }
+
+
 # ----- registration -------------------------------------------------------
 
 
@@ -311,6 +405,27 @@ def async_setup_actions(hass: HomeAssistant) -> None:
         )
         intent.async_register(hass, _ActionIntent(name, intent_schema, description))
 
+
+    async def handle_get_history(call: ServiceCall) -> ServiceResponse:
+        return await _get_history(hass, dict(call.data))
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_HISTORY,
+        handle_get_history,
+        schema=vol.Schema(
+            {
+                vol.Optional(ATTR_BABY): cv.string,
+                vol.Optional(ATTR_ACTIVITY): vol.In(list(ACTIVITIES)),
+                vol.Optional(ATTR_DAYS): vol.All(
+                    vol.Coerce(float), vol.Range(min=0, min_included=False, max=MAX_HISTORY_DAYS)
+                ),
+                vol.Optional(ATTR_START): cv.datetime,
+                vol.Optional(ATTR_END): cv.datetime,
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
 
 class _ActionIntent(intent.IntentHandler):
     """One Baby Daybook action as a voice intent."""

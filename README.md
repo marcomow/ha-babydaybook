@@ -105,6 +105,24 @@ minutes ago", "wet diaper for Robin at half past two", "delete Robin's last diap
 be exposed or configured per action. The built-in sentence-matching agent does not understand
 these phrases; with it, use the entities ("turn on Robin sleep").
 
+## Reading the history
+
+`babydaybook.get_history` returns the logged entries of a period as response data. It reads straight
+from Baby Daybook, so it goes back as far as the app does and does not depend on how long Home
+Assistant keeps its own history. Use it for statistics and forecasts.
+
+```yaml
+action: babydaybook.get_history
+data:
+  activity: sleep   # optional: diaper, sleep, breastfeeding or bottle
+  days: 60          # or start / end for an exact range; 30 days by default
+response_variable: history
+```
+
+Each entry has `activity` and `start`; sleeps and feedings add `end`, `duration_min` (time paused is
+left out) and `in_progress`, diapers add `kind`, bottles `amount_ml`, and any entry with a note adds
+`note`.
+
 ## Install
 
 1. In HACS, add this repository as a custom repository of type *Integration* and install
