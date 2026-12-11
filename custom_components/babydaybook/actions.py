@@ -363,7 +363,7 @@ async def _get_history(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, A
     if start >= end:
         raise ServiceValidationError("start must be before end")
     wanted = ACTIVITIES.get(data.get(ATTR_ACTIVITY, ""))
-    records = await coordinator.client.actions_between(
+    records = await coordinator.async_history(
         baby_uid, int(start.timestamp() * 1000), int(end.timestamp() * 1000)
     )
     entries = [

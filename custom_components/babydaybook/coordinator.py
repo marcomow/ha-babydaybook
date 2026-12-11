@@ -1,4 +1,4 @@
-"""Keeps a small, fresh copy of each baby's recent activity."""
+"""Keeps a fresh copy of each baby's activity records."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from .api import (
 from .const import (
     DOMAIN,
     FULL_REFRESH_INTERVAL,
-    MAX_CACHED_ACTIONS,
+    FULL_REFRESH_INTERVAL_WITHOUT_DELTA,
     MAX_END_CORRECTION,
     OUTCOME_CORRECTED,
     OUTCOME_DELETED,
@@ -47,21 +47,24 @@ from .const import (
     OUTCOME_SWITCHED,
     OUTCOME_UNCHANGED,
     POLL_INTERVAL,
-    RECENT_ACTIONS,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Sync cursor of a baby without any records yet: everything is newer.
+_NO_CURSOR = {"timestampValue": "1970-01-01T00:00:00Z"}
 
 type BabyDaybookConfigEntry = ConfigEntry[BabyDaybookCoordinator]
 
 
 @dataclass
 class BabyState:
-    """Recent activity of one baby, keyed by record id."""
+    """Every activity record of one baby, keyed by record id."""
 
     baby: Baby
     actions: dict[str, dict[str, Any]] = field(default_factory=dict)
     cursor: dict[str, Any] | None = None
+    loaded_at: float | None = None
 
     def running(self, action_type: str) -> dict[str, Any] | None:
         """Return the in-progress record of a type, if any."""
@@ -90,13 +93,6 @@ class BabyState:
             raw = record.get("_svt")
             if raw and svt_sort_key(raw) > svt_sort_key(self.cursor):
                 self.cursor = raw
-        if len(self.actions) > MAX_CACHED_ACTIONS:
-            newest = sorted(
-                self.actions.values(),
-                key=lambda action: action.get("startMillis", 0),
-                reverse=True,
-            )[:MAX_CACHED_ACTIONS]
-            self.actions = {action["uid"]: action for action in newest}
 
 
 class BabyDaybookCoordinator(DataUpdateCoordinator[dict[str, BabyState]]):
@@ -120,7 +116,6 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[dict[str, BabyState]]):
         )
         self.client = client
         self._states: dict[str, BabyState] = {}
-        self._last_full = 0.0
         self._delta_supported = True
 
     async def _async_update_data(self) -> dict[str, BabyState]:
@@ -128,34 +123,64 @@ class BabyDaybookCoordinator(DataUpdateCoordinator[dict[str, BabyState]]):
             if not self._states:
                 babies = await self.client.list_babies()
                 self._states = {baby.uid: BabyState(baby) for baby in babies}
-            full = time.monotonic() - self._last_full > FULL_REFRESH_INTERVAL.total_seconds()
             for state in self._states.values():
-                await self._refresh(state, full=full)
-            if full:
-                self._last_full = time.monotonic()
+                await self._refresh(state)
         except BabyDaybookAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except BabyDaybookError as err:
             raise UpdateFailed(str(err)) from err
         return dict(self._states)
 
-    async def _refresh(self, state: BabyState, *, full: bool = False) -> None:
+    def _full_reload_due(self, state: BabyState) -> bool:
+        if state.loaded_at is None:
+            return True
+        interval = (
+            FULL_REFRESH_INTERVAL
+            if self._delta_supported
+            else FULL_REFRESH_INTERVAL_WITHOUT_DELTA
+        )
+        return time.monotonic() - state.loaded_at > interval.total_seconds()
+
+    async def _refresh(self, state: BabyState) -> None:
         """Bring one baby up to date, cheaply when possible."""
-        if not full and self._delta_supported and state.cursor:
+        if not self._full_reload_due(state):
+            if not self._delta_supported:
+                return  # nothing cheap to ask: wait for the next full reload
             try:
-                state.merge(await self.client.changed_actions(state.baby.uid, state.cursor))
+                state.merge(
+                    await self.client.changed_actions(
+                        state.baby.uid, state.cursor or _NO_CURSOR
+                    )
+                )
             except BabyDaybookApiError as err:
                 _LOGGER.warning(
-                    "Incremental sync is not available (%s); reloading recent "
-                    "activity on every poll instead",
+                    "Incremental sync is not available (%s); reloading all "
+                    "records every %s instead",
                     err,
+                    FULL_REFRESH_INTERVAL_WITHOUT_DELTA,
                 )
                 self._delta_supported = False
             else:
                 return
-        records = await self.client.recent_actions(state.baby.uid, RECENT_ACTIONS)
+        records = await self.client.all_actions(state.baby.uid)
         state.actions = {}
         state.merge(records)
+        state.loaded_at = time.monotonic()
+
+    async def async_history(
+        self, baby_uid: str, start_millis: int, end_millis: int
+    ) -> list[dict[str, Any]]:
+        """Return the records that started in a time range, oldest first."""
+        try:
+            state = await self._fresh_state(baby_uid)
+        except BabyDaybookError as err:
+            raise HomeAssistantError(f"Could not read the history: {err}") from err
+        records = [
+            action
+            for action in state.actions.values()
+            if start_millis <= action.get("startMillis", 0) < end_millis
+        ]
+        return sorted(records, key=lambda action: action["startMillis"])
 
     # ----- actions used by the entities, services and voice intents ----------
 

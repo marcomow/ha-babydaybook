@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 
 from custom_components.babydaybook.api import (
-    DAY_MILLIS,
     SIDE_LEFT,
     SIDE_RIGHT,
     TYPE_BREASTFEEDING,
@@ -98,17 +99,32 @@ async def test_sleep_start_and_stop(cloud: FakeCloud, client: BabyDaybookClient)
     assert stopped["inProgress"] == 0
 
 
-async def test_recent_and_changed_queries(cloud: FakeCloud, client: BabyDaybookClient) -> None:
+async def test_all_and_changed_actions(cloud: FakeCloud, client: BabyDaybookClient) -> None:
     now = now_millis()
     await client.log_diaper("baby1", pee=True, poo=False, at_millis=now - 2000)
     await client.log_diaper("baby1", pee=False, poo=True, at_millis=now - 1000)
-    recent = await client.recent_actions("baby1", limit=1)
-    assert [action["startMillis"] for action in recent] == [now - 1000]
-    cursor = recent[0]["_svt"]
+    records = await client.all_actions("baby1")
+    assert sorted(action["startMillis"] for action in records) == [now - 2000, now - 1000]
+    cursor = max(records, key=lambda action: action["_svt"]["timestampValue"])["_svt"]
     assert await client.changed_actions("baby1", cursor) == []
     await client.start_timer("baby1", TYPE_SLEEP)
     changed = await client.changed_actions("baby1", cursor)
     assert [action["type"] for action in changed] == [TYPE_SLEEP]
+
+
+async def test_loading_never_filters_or_sorts_by_start_time(
+    cloud: FakeCloud, client: BabyDaybookClient
+) -> None:
+    """The backend has no index on startMillis, in either direction."""
+    now = now_millis()
+    for minutes in range(1, 8):
+        await client.log_diaper(
+            "baby1", pee=True, poo=False, at_millis=now - minutes * 60_000
+        )
+    with patch.object(BabyDaybookClient, "LIST_PAGE_SIZE", 3):
+        records = await client.all_actions("baby1")
+    assert len(records) == 7  # three pages
+    assert not any(url.endswith(":runQuery") for _, url, _ in cloud.requests)
 
 
 def test_breastfeeding_side_accounting() -> None:
@@ -128,32 +144,3 @@ def test_running_action_ignores_deleted_and_finished() -> None:
     ]
     assert running_action(actions, TYPE_SLEEP)["uid"] == "c"
     assert running_action(actions[:2], TYPE_SLEEP) is None
-
-
-async def test_recent_actions_never_sorts_newest_first_in_the_cloud(
-    cloud: FakeCloud, client: BabyDaybookClient
-) -> None:
-    """The backend has no descending index, so the sorting happens here."""
-    now = now_millis()
-    for minutes in (50, 10, 30):
-        await client.log_diaper(
-            "baby1", pee=True, poo=False, at_millis=now - minutes * 60_000
-        )
-    recent = await client.recent_actions("baby1", limit=2)
-    assert [action["startMillis"] for action in recent] == [
-        now - 10 * 60_000,
-        now - 30 * 60_000,
-    ]
-
-
-async def test_recent_actions_widens_the_range_for_a_rarely_logged_baby(
-    cloud: FakeCloud, client: BabyDaybookClient
-) -> None:
-    now = now_millis()
-    await client.log_diaper("baby1", pee=True, poo=False, at_millis=now - 20 * DAY_MILLIS)
-    await client.log_diaper("baby1", pee=True, poo=False, at_millis=now - 200 * DAY_MILLIS)
-    recent = await client.recent_actions("baby1", limit=50)
-    assert [action["startMillis"] for action in recent] == [
-        now - 20 * DAY_MILLIS,
-        now - 200 * DAY_MILLIS,
-    ]

@@ -52,10 +52,6 @@ SIDE_RIGHT = "right"
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
-# How far back ``recent_actions`` looks for the newest records: a few days is
-# enough for a baby that is logged daily, the wider ranges are fallbacks.
-DAY_MILLIS = 24 * 60 * 60 * 1000
-RECENT_WINDOW_DAYS = (3, 30, 365)
 _UID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 # Firebase error codes that mean "the stored credentials are no longer valid".
@@ -359,6 +355,8 @@ def retime_changes(
 class BabyDaybookClient:
     """Talks to Baby Daybook's Firebase backend on behalf of one account."""
 
+    LIST_PAGE_SIZE = 300
+
     def __init__(
         self,
         session: aiohttp.ClientSession,
@@ -501,11 +499,11 @@ class BabyDaybookClient:
         return _decode_document(document)
 
     async def list_documents(self, collection_path: str) -> list[dict[str, Any]]:
-        """Read every document of a (small) collection."""
+        """Read every document of a collection, page by page."""
         documents: list[dict[str, Any]] = []
         page_token: str | None = None
         while True:
-            params = {"pageSize": "300"}
+            params = {"pageSize": str(self.LIST_PAGE_SIZE)}
             if page_token:
                 params["pageToken"] = page_token
             page = await self._firestore(
@@ -572,23 +570,17 @@ class BabyDaybookClient:
             if document and not is_deleted(document)
         ]
 
-    async def recent_actions(self, baby_uid: str, limit: int = 50) -> list[dict[str, Any]]:
-        """Return the newest activity records of a baby, newest first.
+    async def all_actions(self, baby_uid: str) -> list[dict[str, Any]]:
+        """Return every activity record of a baby, in no particular order.
 
-        Baby Daybook's backend refuses to sort ``dailyActions`` by
-        ``startMillis`` newest first (it answers that the query needs a
-        COLLECTION_DESC index), so this reads a recent time range oldest first,
-        which needs no index, and keeps the newest records. The range widens
-        until it holds enough records, for babies that are logged rarely.
+        Baby Daybook's backend has no index on ``startMillis`` any more: it
+        refuses to filter or sort ``dailyActions`` by it, in either direction.
+        Listing the collection needs no index at all, so that is how the
+        records are loaded; ``changed_actions`` then keeps them up to date.
         """
-        now = now_millis()
-        records: list[dict[str, Any]] = []
-        for days in RECENT_WINDOW_DAYS:
-            records = await self.actions_between(baby_uid, now - days * DAY_MILLIS)
-            if len(records) >= limit:
-                break
-        records.sort(key=lambda action: action.get("startMillis", 0), reverse=True)
-        return records[:limit]
+        return await self.list_documents(
+            f"babyData/{baby_document_id(baby_uid)}/dailyActions"
+        )
 
     async def changed_actions(
         self, baby_uid: str, since_svt: dict[str, Any], limit: int = 100
@@ -608,50 +600,6 @@ class BabyDaybookClient:
                 "limit": limit,
             },
         )
-
-    async def actions_between(
-        self,
-        baby_uid: str,
-        start_millis: int,
-        end_millis: int | None = None,
-        *,
-        page_size: int = 500,
-        max_records: int = 20000,
-    ) -> list[dict[str, Any]]:
-        """Return every record that started in a time range, oldest first.
-
-        Pages through the cloud with a single-field filter on ``startMillis``,
-        the same field the app's own lists are ordered by, so no extra index
-        is needed. Records sharing the exact millisecond of a page boundary
-        can be skipped, which does not happen with hand-logged entries.
-        """
-        records: list[dict[str, Any]] = []
-        floor, op = start_millis, "GREATER_THAN_OR_EQUAL"
-        while len(records) < max_records:
-            page = await self._query_actions(
-                baby_uid,
-                {
-                    "where": {
-                        "fieldFilter": {
-                            "field": {"fieldPath": "startMillis"},
-                            "op": op,
-                            "value": {"integerValue": str(floor)},
-                        }
-                    },
-                    "orderBy": [
-                        {"field": {"fieldPath": "startMillis"}, "direction": "ASCENDING"}
-                    ],
-                    "limit": page_size,
-                },
-            )
-            for record in page:
-                if end_millis is not None and record.get("startMillis", 0) >= end_millis:
-                    return records
-                records.append(record)
-            if len(page) < page_size:
-                break
-            floor, op = page[-1].get("startMillis", floor), "GREATER_THAN"
-        return records
 
     # ----- writes ------------------------------------------------------------
 
