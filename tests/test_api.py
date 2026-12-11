@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from custom_components.babydaybook.api import (
+    DAY_MILLIS,
     SIDE_LEFT,
     SIDE_RIGHT,
     TYPE_BREASTFEEDING,
@@ -14,6 +15,7 @@ from custom_components.babydaybook.api import (
     BabyDaybookClient,
     decode_value,
     encode_value,
+    now_millis,
     running_action,
     stop_changes,
     switch_side_changes,
@@ -97,10 +99,11 @@ async def test_sleep_start_and_stop(cloud: FakeCloud, client: BabyDaybookClient)
 
 
 async def test_recent_and_changed_queries(cloud: FakeCloud, client: BabyDaybookClient) -> None:
-    await client.log_diaper("baby1", pee=True, poo=False, at_millis=1000)
-    await client.log_diaper("baby1", pee=False, poo=True, at_millis=2000)
+    now = now_millis()
+    await client.log_diaper("baby1", pee=True, poo=False, at_millis=now - 2000)
+    await client.log_diaper("baby1", pee=False, poo=True, at_millis=now - 1000)
     recent = await client.recent_actions("baby1", limit=1)
-    assert [action["startMillis"] for action in recent] == [2000]
+    assert [action["startMillis"] for action in recent] == [now - 1000]
     cursor = recent[0]["_svt"]
     assert await client.changed_actions("baby1", cursor) == []
     await client.start_timer("baby1", TYPE_SLEEP)
@@ -125,3 +128,32 @@ def test_running_action_ignores_deleted_and_finished() -> None:
     ]
     assert running_action(actions, TYPE_SLEEP)["uid"] == "c"
     assert running_action(actions[:2], TYPE_SLEEP) is None
+
+
+async def test_recent_actions_never_sorts_newest_first_in_the_cloud(
+    cloud: FakeCloud, client: BabyDaybookClient
+) -> None:
+    """The backend has no descending index, so the sorting happens here."""
+    now = now_millis()
+    for minutes in (50, 10, 30):
+        await client.log_diaper(
+            "baby1", pee=True, poo=False, at_millis=now - minutes * 60_000
+        )
+    recent = await client.recent_actions("baby1", limit=2)
+    assert [action["startMillis"] for action in recent] == [
+        now - 10 * 60_000,
+        now - 30 * 60_000,
+    ]
+
+
+async def test_recent_actions_widens_the_range_for_a_rarely_logged_baby(
+    cloud: FakeCloud, client: BabyDaybookClient
+) -> None:
+    now = now_millis()
+    await client.log_diaper("baby1", pee=True, poo=False, at_millis=now - 20 * DAY_MILLIS)
+    await client.log_diaper("baby1", pee=True, poo=False, at_millis=now - 200 * DAY_MILLIS)
+    recent = await client.recent_actions("baby1", limit=50)
+    assert [action["startMillis"] for action in recent] == [
+        now - 20 * DAY_MILLIS,
+        now - 200 * DAY_MILLIS,
+    ]

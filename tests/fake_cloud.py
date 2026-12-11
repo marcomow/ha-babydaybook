@@ -154,10 +154,20 @@ class FakeCloud:
                 return int(value["integerValue"])
             return value.get("timestampValue", "")
 
+        if order["direction"] == "DESCENDING":
+            # The real backend has no descending index on these fields.
+            return 400, [
+                {
+                    "error": {
+                        "message": "The query requires a COLLECTION_DESC index "
+                        f"for collection {collection} and field {field}."
+                    }
+                }
+            ]
         if "where" in query:
-            if self.reject_delta_queries:
-                return 400, [{"error": {"message": "The query requires an index."}}]
             condition = query["where"]["fieldFilter"]
+            if self.reject_delta_queries and condition["field"]["fieldPath"] == "svt":
+                return 400, [{"error": {"message": "The query requires an index."}}]
             if "integerValue" in condition["value"]:
                 floor = int(condition["value"]["integerValue"])
                 inclusive = condition["op"] == "GREATER_THAN_OR_EQUAL"
