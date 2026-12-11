@@ -32,8 +32,8 @@ already ships. Your password is used once and never stored; Home Assistant keeps
 token, in its own config-entry storage.
 
 To notice what you log on the phones, the integration asks every 30 seconds for records changed
-since the last check (normally an empty answer), and reloads the 50 newest records every
-15 minutes as a safety net. Before starting or stopping a timer it checks again, so a sleep started
+since the last check (normally an empty answer). All records are loaded once at start-up and
+again once a day as a safety net. Before starting or stopping a timer it checks again, so a sleep started
 on a phone seconds earlier is stopped rather than duplicated.
 
 ## What you get
@@ -107,9 +107,9 @@ these phrases; with it, use the entities ("turn on Robin sleep").
 
 ## Reading the history
 
-`babydaybook.get_history` returns the logged entries of a period as response data. It reads straight
-from Baby Daybook, so it goes back as far as the app does and does not depend on how long Home
-Assistant keeps its own history. Use it for statistics and forecasts.
+`babydaybook.get_history` returns the logged entries of a period as response data. It answers
+from the integration's copy of Baby Daybook's records, so it goes back as far as the app does and
+does not depend on how long Home Assistant keeps its own history. Use it for statistics and forecasts.
 
 ```yaml
 action: babydaybook.get_history

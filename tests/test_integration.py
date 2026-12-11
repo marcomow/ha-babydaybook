@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from datetime import timedelta
+from unittest.mock import patch
 
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -151,17 +153,36 @@ async def test_breastfeeding_sides(hass: HomeAssistant, cloud: FakeCloud) -> Non
 
 
 async def test_polling_is_cheap_and_falls_back(hass: HomeAssistant, cloud: FakeCloud) -> None:
+    cloud.put(
+        "babyData/babyUid_baby1/dailyActions/old",
+        {"uid": "old", "babyUid": "baby1", "type": TYPE_SLEEP, "startMillis": 1000,
+         "endMillis": 2000, "inProgress": 0},
+        stamp=True,
+    )
     await _setup(hass)
-    await _call(hass, "button", "press", "button.robin_diaper_wet")
-    await _poll(hass)  # a full reload, which gives the sync cursor
     before = len(cloud.requests)
     await _poll(hass)
     assert len(cloud.requests) - before == 1  # one incremental query, nothing else
+    assert ":runQuery" in cloud.requests[-1][1]
 
     cloud.reject_delta_queries = True
+    await _poll(hass)  # refused: falls back to a full reload
+    assert "/dailyActions" in cloud.requests[-1][1]
+    before = len(cloud.requests)
     await _poll(hass)
-    await _poll(hass)
-    assert hass.states.get(SLEEP).state == "off"  # still healthy via full reloads
+    assert len(cloud.requests) == before  # and reloads only now and then
+    assert hass.states.get(SLEEP).state == "off"
+
+    cloud.put(
+        "babyData/babyUid_baby1/dailyActions/nap",
+        {"uid": "nap", "babyUid": "baby1", "type": TYPE_SLEEP,
+         "startMillis": 5000, "inProgress": 1},
+        stamp=True,
+    )
+    later = time.monotonic() + 16 * 60
+    with patch("custom_components.babydaybook.coordinator.time.monotonic", return_value=later):
+        await _poll(hass)
+    assert hass.states.get(SLEEP).state == "on"  # seen by the periodic reload
 
 
 async def test_revoked_session_starts_reauth(hass: HomeAssistant, cloud: FakeCloud) -> None:

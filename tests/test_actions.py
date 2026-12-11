@@ -285,15 +285,17 @@ async def test_history_filters_by_activity_period_and_deleted(
         )
 
 
-async def test_history_pages_through_long_periods(
+async def test_history_includes_entries_logged_on_a_phone(
     hass: HomeAssistant, cloud: FakeCloud
 ) -> None:
-    entry = await _setup(hass)
-    for minutes in range(10, 130, 10):
-        await _service(hass, "log_diaper", kind="wet", minutes_ago=minutes)
-    records = await entry.runtime_data.client.actions_between(
-        "baby1", _now() - 200 * MINUTE, page_size=5
+    await _setup(hass)
+    await _service(hass, "log_diaper", kind="wet", minutes_ago=50)
+    cloud.put(
+        "babyData/babyUid_baby1/dailyActions/phone1",
+        {"uid": "phone1", "babyUid": "baby1", "type": "diaper_change",
+         "startMillis": _now() - 90 * MINUTE, "pee": 1, "poo": 0},
+        stamp=True,
     )
-    assert len(records) == 12
-    starts = [r["startMillis"] for r in records]
-    assert starts == sorted(starts)
+    result = await _history(hass, days=1)  # no poll in between
+    starts = [e["start"] for e in result["entries"]]
+    assert result["count"] == 2 and starts == sorted(starts)

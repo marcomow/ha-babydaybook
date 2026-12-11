@@ -119,7 +119,15 @@ class FakeCloud:
             if candidate.startswith(f"{path}/") and "/" not in candidate[len(path) + 1 :]
         ]
         if children or path.count("/") % 2 == 0:
-            return 200, {"documents": children} if children else {}
+            # Paged like the real list endpoint, to exercise the page tokens.
+            size = int((kwargs.get("params") or {}).get("pageSize", 100))
+            start = int((kwargs.get("params") or {}).get("pageToken", 0))
+            page: dict[str, Any] = {}
+            if children[start : start + size]:
+                page["documents"] = children[start : start + size]
+            if start + size < len(children):
+                page["nextPageToken"] = str(start + size)
+            return 200, page
         return 404, {"error": {"message": "Not found"}}
 
     def _commit(self, writes: list[dict[str, Any]]) -> tuple[int, Any]:
@@ -154,36 +162,25 @@ class FakeCloud:
                 return int(value["integerValue"])
             return value.get("timestampValue", "")
 
-        if order["direction"] == "DESCENDING":
-            # The real backend has no descending index on these fields.
+        if field != "svt":
+            # The real backend indexes no other field of these collections.
+            kind = "DESC" if order["direction"] == "DESCENDING" else "ASC"
             return 400, [
                 {
                     "error": {
-                        "message": "The query requires a COLLECTION_DESC index "
+                        "message": f"The query requires a COLLECTION_{kind} index "
                         f"for collection {collection} and field {field}."
                     }
                 }
             ]
-        if "where" in query:
-            condition = query["where"]["fieldFilter"]
-            if self.reject_delta_queries and condition["field"]["fieldPath"] == "svt":
-                return 400, [{"error": {"message": "The query requires an index."}}]
-            if "integerValue" in condition["value"]:
-                floor = int(condition["value"]["integerValue"])
-                inclusive = condition["op"] == "GREATER_THAN_OR_EQUAL"
-                assert inclusive or condition["op"] == "GREATER_THAN"
-                paths = [
-                    path
-                    for path in paths
-                    if field in self.documents[path]
-                    and (key(path) > floor or (inclusive and key(path) == floor))
-                ]
-            else:
-                assert condition["op"] == "GREATER_THAN"
-                floor = condition["value"]["timestampValue"]
-                paths = [path for path in paths if key(path) and key(path) > floor]
-        else:
-            paths = [path for path in paths if field in self.documents[path]]
-        paths.sort(key=key, reverse=order["direction"] == "DESCENDING")
+        if self.reject_delta_queries:
+            return 400, [{"error": {"message": "The query requires an index."}}]
+        assert order["direction"] == "ASCENDING"
+        condition = query["where"]["fieldFilter"]
+        assert condition["field"]["fieldPath"] == "svt"
+        assert condition["op"] == "GREATER_THAN"
+        floor = condition["value"]["timestampValue"]
+        paths = [path for path in paths if key(path) and key(path) > floor]
+        paths.sort(key=key)
         rows = [{"document": self._wire(path)} for path in paths[: query["limit"]]]
         return 200, rows or [{"readTime": "2027-01-15T08:00:00Z"}]
