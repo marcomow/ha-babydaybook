@@ -153,6 +153,7 @@ async def test_breastfeeding_sides(hass: HomeAssistant, cloud: FakeCloud) -> Non
 async def test_polling_is_cheap_and_falls_back(hass: HomeAssistant, cloud: FakeCloud) -> None:
     await _setup(hass)
     await _call(hass, "button", "press", "button.robin_diaper_wet")
+    await _poll(hass)  # a full reload, which gives the sync cursor
     before = len(cloud.requests)
     await _poll(hass)
     assert len(cloud.requests) - before == 1  # one incremental query, nothing else

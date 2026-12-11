@@ -51,6 +51,11 @@ SIDE_LEFT = "left"
 SIDE_RIGHT = "right"
 
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
+
+# How far back ``recent_actions`` looks for the newest records: a few days is
+# enough for a baby that is logged daily, the wider ranges are fallbacks.
+DAY_MILLIS = 24 * 60 * 60 * 1000
+RECENT_WINDOW_DAYS = (3, 30, 365)
 _UID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 # Firebase error codes that mean "the stored credentials are no longer valid".
@@ -568,16 +573,22 @@ class BabyDaybookClient:
         ]
 
     async def recent_actions(self, baby_uid: str, limit: int = 50) -> list[dict[str, Any]]:
-        """Return the newest activity records of a baby."""
-        return await self._query_actions(
-            baby_uid,
-            {
-                "orderBy": [
-                    {"field": {"fieldPath": "startMillis"}, "direction": "DESCENDING"}
-                ],
-                "limit": limit,
-            },
-        )
+        """Return the newest activity records of a baby, newest first.
+
+        Baby Daybook's backend refuses to sort ``dailyActions`` by
+        ``startMillis`` newest first (it answers that the query needs a
+        COLLECTION_DESC index), so this reads a recent time range oldest first,
+        which needs no index, and keeps the newest records. The range widens
+        until it holds enough records, for babies that are logged rarely.
+        """
+        now = now_millis()
+        records: list[dict[str, Any]] = []
+        for days in RECENT_WINDOW_DAYS:
+            records = await self.actions_between(baby_uid, now - days * DAY_MILLIS)
+            if len(records) >= limit:
+                break
+        records.sort(key=lambda action: action.get("startMillis", 0), reverse=True)
+        return records[:limit]
 
     async def changed_actions(
         self, baby_uid: str, since_svt: dict[str, Any], limit: int = 100
